@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../config/shared-space.local.json": "shared-space.local.json"
+    }
+  }
+}

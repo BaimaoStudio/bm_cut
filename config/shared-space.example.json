@@ -1,0 +1,9 @@
+{
+  "QINIU_ACCESS_KEY": "",
+  "QINIU_SECRET_KEY": "",
+  "QINIU_BUCKET": "",
+  "QINIU_DOMAIN": "",
+  "QINIU_ZONE": "z2",
+  "QINIU_UPLOAD_HOST": "https://upload-z2.qiniup.com",
+  "SPACE_IDENTITY": ""
+}

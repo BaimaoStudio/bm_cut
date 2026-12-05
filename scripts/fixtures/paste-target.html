@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Shelf paste test</title>
+<style>body{margin:32px;background:#f5f2eb;color:#37332b;font:16px 'Segoe UI','Microsoft YaHei',sans-serif}h1{font-size:22px}main{padding-top:260px}textarea{display:block;width:min(850px,90vw);height:160px;padding:18px;font:20px 'Microsoft YaHei',sans-serif;border:1px solid #b9b0a0;border-radius:8px;background:#fffdfa}#status{white-space:pre-wrap;margin-top:16px;font-size:16px}</style>
+<h1>本地粘贴验证</h1><p>此页面不发送数据。</p>
+<main><label for="editor">测试输入框</label><textarea id="editor" aria-label="测试输入框" spellcheck="false"></textarea><div id="status" role="status">等待粘贴</div></main>
+<script>
+const editor=document.getElementById('editor'),status=document.getElementById('status');
+editor.addEventListener('paste',event=>{const files=[...event.clipboardData.files];if(files.length){event.preventDefault();status.textContent=files.map(file=>`文件：${file.name} · ${file.type||'file'} · ${file.size} B`).join('\n')}else{setTimeout(()=>status.textContent='文本：'+editor.value,0)}});
+</script></html>

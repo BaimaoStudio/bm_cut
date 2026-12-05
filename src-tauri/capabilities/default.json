@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","identifier":"main","description":"Local shelf UI capabilities","windows":["main","quick-search","image-viewer","text-editor-*"],"permissions":["core:default","dialog:allow-open","core:window:allow-start-dragging","core:window:allow-close","core:window:allow-toggle-maximize"]}

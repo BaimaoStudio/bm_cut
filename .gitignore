@@ -1,0 +1,11 @@
+node_modules/
+dist/
+src-tauri/target/
+.tools/
+*.log
+test-results/
+*.tsbuildinfo
+src-tauri/gen/
+deliverables/
+config/*.local.json
+src-tauri/shared-space.local.json

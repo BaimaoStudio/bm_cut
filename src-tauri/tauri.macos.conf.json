@@ -1,0 +1,55 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "随手台",
+        "width": 1200,
+        "height": 420,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "dragDropEnabled": true
+      },
+      {
+        "label": "quick-search",
+        "title": "快速搜索 · 随手台",
+        "url": "index.html?search=1",
+        "width": 690,
+        "height": 448,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: search-icon: http://asset.localhost http://search-icon.localhost blob: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://codex-resets.com/api/v1/status; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/icon.icns",
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    }
+  }
+}

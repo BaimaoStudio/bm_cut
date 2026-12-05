@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "text-editor-window",
+  "description": "Native text editor minimize and completion of guarded close requests",
+  "windows": ["text-editor-*"],
+  "permissions": ["core:window:allow-minimize", "core:window:allow-destroy"]
+}
