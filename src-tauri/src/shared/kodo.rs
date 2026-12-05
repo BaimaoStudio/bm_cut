@@ -3,7 +3,9 @@ use base64::{engine::general_purpose::URL_SAFE, Engine};
 use qiniu_credential::{Credential, HeaderMap, Method, Uri};
 use qiniu_upload_token::{prelude::*, UploadPolicy};
 use reqwest::blocking::{multipart, Client, Response};
+use ring::hmac;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -48,7 +50,13 @@ fn endpoint(value: &str) -> Result<String> {
 }
 impl Kodo {
     pub(super) fn open(path: &Path) -> Result<(Self, age::pq::Identity)> {
-        let raw = fs::read(path).map_err(|_| "未配置共享空间，请安装私用版")?;
+        let raw = fs::read(path).map_err(|_| {
+            if cfg!(target_os = "macos") {
+                "未配置共享空间，请导入原设备的配置文件"
+            } else {
+                "未配置共享空间，请安装私用版"
+            }
+        })?;
         let cfg: Config = serde_json::from_slice(&raw).map_err(|_| BAD_CONFIG)?;
         if cfg.qiniu_access_key.is_empty()
             || cfg.qiniu_secret_key.is_empty()
@@ -112,6 +120,43 @@ impl Kodo {
         }
         Ok(format!("{}{part}/{id}", self.prefix))
     }
+    // Kodo's z2 S3 endpoint accepts signed path-style reads. Only sign keys from
+    // key(), whose components are restricted to URL-safe ASCII.
+    fn origin_read(&self, key: &str, timeout: Duration) -> reqwest::Result<Response> {
+        const HOST: &str = "s3.cn-south-1.qiniucs.com";
+        const HEADERS: &str = "host;x-amz-content-sha256;x-amz-date";
+        let now = chrono::Utc::now();
+        let date = now.format("%Y%m%d").to_string();
+        let timestamp = now.format("%Y%m%dT%H%M%SZ");
+        let path = format!("/{}/{key}", self.bucket);
+        let payload = format!("{:x}", Sha256::digest([]));
+        let canonical = format!(
+            "GET\n{path}\n\nhost:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{timestamp}\n\n{HEADERS}\n{payload}"
+        );
+        let scope = format!("{date}/cn-south-1/s3/aws4_request");
+        let message = format!(
+            "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{:x}",
+            Sha256::digest(canonical)
+        );
+        let secret = format!("AWS4{}", self.credential.secret_key().as_str());
+        let mut signing_key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+        for component in [date.as_str(), "cn-south-1", "s3", "aws4_request"] {
+            let tag = hmac::sign(&signing_key, component.as_bytes());
+            signing_key = hmac::Key::new(hmac::HMAC_SHA256, tag.as_ref());
+        }
+        let tag = hmac::sign(&signing_key, message.as_bytes());
+        let signature: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let access = self.credential.access_key().as_str();
+        let auth = format!("AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders={HEADERS}, Signature={signature}");
+        self.client
+            .get(format!("https://{HOST}{path}"))
+            .header("x-amz-date", timestamp.to_string())
+            .header("x-amz-content-sha256", payload)
+            .header("Authorization", auth)
+            .timeout(timeout)
+            .send()
+    }
+
     fn encoded(&self, part: &str, id: &str) -> Result<String> {
         Ok(URL_SAFE.encode(format!("{}:{}", self.bucket, self.key(part, id)?)))
     }
@@ -278,22 +323,21 @@ impl Cloud for Kodo {
         Ok(())
     }
     fn get(&self, part: &str, id: &str) -> Result<Box<dyn Read>> {
-        let uri: Uri = format!("{}/{}", self.domain, self.key(part, id)?)
+        let key = self.key(part, id)?;
+        let uri: Uri = format!("{}/{}", self.domain, key)
             .parse()
             .map_err(|_| BAD_CONFIG)?;
         let signed = self
             .credential
             .sign_download_url(uri, Duration::from_secs(1200));
-        let result = retry_read(|| {
-            self.client
-                .get(signed.to_string())
-                .timeout(Duration::from_secs(if part == "entries" {
-                    30
-                } else {
-                    900
-                }))
-                .send()
-        })?;
+        let timeout = Duration::from_secs(if part == "entries" { 30 } else { 900 });
+        let result =
+            retry_read(
+                || match self.client.get(signed.to_string()).timeout(timeout).send() {
+                    Err(error) if error.is_connect() => self.origin_read(&key, timeout),
+                    other => other,
+                },
+            )?;
         Ok(Box::new(success(result)?))
     }
     fn delete(&self, part: &str, id: &str) -> Result<()> {

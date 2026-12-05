@@ -148,6 +148,14 @@ impl Index {
     pub fn configure(&self, action: &str, path: &str) -> Result<()> {
         let db = self.db()?;
         let token = uuid::Uuid::new_v4().to_string();
+        // macOS exposes the same temporary directories via /var and /private/var.
+        // Keep the stored path usable when an indexed directory is no longer present.
+        #[cfg(target_os = "macos")]
+        let canonical = (action != "add")
+            .then(|| Path::new(path).canonicalize().ok())
+            .flatten();
+        #[cfg(target_os = "macos")]
+        let path = canonical.as_deref().and_then(Path::to_str).unwrap_or(path);
         match action {
             "add" => {
                 let canonical = Path::new(path)

@@ -1,4 +1,4 @@
-import { primaryPressed } from './platform';
+import { isMac, primaryPressed } from './platform';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -23,9 +23,18 @@ export function Shelf() {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
   const [held, setHeld] = useState(false);
+  const [pasteAccess, setPasteAccess] = useState<boolean>();
   const [recording, setRecording] = useState(true);
   const [expanded, setExpanded] = useState(!isTauri());
   const [panel, setPanel] = useState<'settings' | 'resets' | null>(null);
+  useEffect(() => {
+    if (!isMac || !isTauri() || !expanded) return;
+    const check = () => void ipc('paste_access',{request:false}).then(setPasteAccess).catch(()=>setPasteAccess(false));
+    check();
+    if(panel!=='settings')return;
+    const timer=window.setInterval(check,1500);
+    return ()=>clearInterval(timer);
+  },[expanded,panel]);
   const [inputFocused, setInputFocused] = useState(false);
   const [collectionBusy, setCollectionBusy] = useState(false);
   const [picker, setPicker] = useState<Picker | null>(null);
@@ -192,9 +201,18 @@ export function Shelf() {
   }, [tell]);
   const activate=useCallback(async(item:Item)=>{
     if(activationPending.current)return;activationPending.current=true;
-    try{const result=await ipc('activate_item',{id:item.id});if(result.action==='pasted')tell(`已粘贴到 ${result.target?.name??'原应用'}`,false);else if(result.action==='copied')tell('已复制',false)}
+    try {
+      const result=await ipc('activate_item',{id:item.id});
+      if(result.action==='pasted') tell(`已粘贴到 ${result.target?.name??'原应用'}`,false);
+      if(result.action==='copied'){
+        const message = pasteAccess===false
+          ? '已复制。要直接粘贴，请在设置中开启辅助功能'
+          : isMac ? '已复制，回到输入框按 ⌘V' : '已复制';
+        tell(message,false);
+      }
+    }
     catch(error){tell(String(error))}finally{setTimeout(()=>{activationPending.current=false},220)}
-  },[tell]);
+  },[tell,pasteAccess]);
   const remove = useCallback(async (item: Item) => { await call('delete_item', { id: item.id });setSelected(previous => previous.filter(id => id !== item.id)); }, [call]);
   const star = useCallback((item: Item) => { void call('mark_important', { id: item.id, value: !item.important }); }, [call]);
   const view = useCallback((item: Item) => { void call('open_image_viewer', { id: item.id }); }, [call]);
@@ -250,6 +268,7 @@ export function Shelf() {
     {panel==='settings'&&<div className="settings">
       <div className="settings-title"><span>设置</span><button aria-label="关闭设置" onClick={()=>setPanel(null)}><X/></button></div>
       <div className="record-setting"><span>剪贴板记录</span><button className={`record-toggle ${recording?'enabled':''}`} aria-label={recording?'暂停记录':'恢复记录'} aria-pressed={recording} onClick={()=>{void call('set_monitoring',{enabled:!recording})}}><i/></button></div>
+      {isMac&&<div className="record-setting"><span>点击粘贴到原输入框</span>{pasteAccess?<small>已授权</small>:<button onClick={()=>void call('paste_access',{request:true})}>开启辅助功能</button>}</div>}
       <AutostartSetting/>
       <ShortcutSettings/>
     </div>}

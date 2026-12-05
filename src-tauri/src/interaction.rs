@@ -5,6 +5,8 @@ const DRAWER_MODIFIER_SHORTCUT: &str = "Ctrl+左 Alt";
 
 #[derive(Clone, Default)]
 pub struct PasteTarget {
+    #[cfg(target_os = "macos")]
+    pub paste: Option<std::sync::Arc<std::sync::mpsc::Sender<crate::macos_paste::PasteRequest>>>,
     pub window: isize,
     pub focus: isize,
     pub pid: u32,

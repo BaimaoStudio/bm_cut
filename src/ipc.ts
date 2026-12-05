@@ -6,6 +6,7 @@ import type {Item,Collection,InteractionContext,ShortcutState,AppInfo,Todo,Bookm
 import type { SearchCategory, SearchSource, SearchBatch, SearchRoot } from './quick-search';
 export type Binding = 'drawer' | 'search';
 interface Commands {
+ import_shared_config:{args:undefined;result:boolean};
  shared_list:{args:{refresh:boolean};result:SharedSnapshot};
  shared_send:{args:{source:SharedSource};result:number};
  shared_receive:{args:{id:string;action:SharedAction};result:string|null};
@@ -36,13 +37,14 @@ interface Commands {
  delete_bookmark:{args:{id:string};result:void};
  open_webpage:{args:{url:string};result:void};
  add_quick_text:{args:{text:string};result:Item};
- set_panel_mode:{args:{managing:boolean};result:void};
+ set_panel_mode:{args:{managing:boolean;shared?:boolean};result:void};
  list_items:{args:undefined;result:Item[]};
  list_collections:{args:undefined;result:Collection[]};
  save_collection:{args:{id?:string|null;name:string};result:string};
  delete_collection:{args:{id:string};result:void};
  set_collection:{args:{ids:string[];collection:string;value:boolean};result:void};
  set_active_collection:{args:{id:string|null;important?:boolean};result:void};
+ paste_access:{args:{request:boolean};result:boolean};
  get_interaction_context:{args:undefined;result:InteractionContext};
  get_shortcut:{args:{target?:Binding}|undefined;result:ShortcutState};
  set_shortcut:{args:{shortcut:string;target?:Binding};result:ShortcutState};

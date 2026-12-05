@@ -189,7 +189,11 @@ fn live_kodo_limit() -> Result<()> {
     live_test(true)
 }
 fn live_test(large: bool) -> Result<()> {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/shared-space.local.json");
+    let config = std::env::var_os("BM_CUT_SHARED_TEST_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/shared-space.local.json")
+        });
     let dir = tempfile::tempdir().unwrap();
     let run = Uuid::new_v4();
     let make = || -> Result<_> {

@@ -1,4 +1,4 @@
-import { primaryPressed, primaryKey } from './platform';
+import { isMac, primaryPressed, primaryKey } from './platform';
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type ClipboardEvent} from 'react';
 import {convertFileSrc,invoke,isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
@@ -34,6 +34,7 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
   const [zoom,setZoom]=useState(false);
   const [over,setOver]=useState(false);
   const target=useRef<HTMLDivElement>(null);
+  const space=useRef<HTMLElement>(null);
   const refreshing=useRef(false);
   const version=useRef(0);
   const active=useRef(true);
@@ -87,9 +88,19 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
     window.addEventListener('keydown',esc,true);
     return()=>window.removeEventListener('keydown',esc,true);
   },[preview,removing,blocked]);
-  const enabled=visible&&ready&&!blocked&&!preview;
+  const enabled=visible&&ready&&!blocked&&!preview&&!removing&&!sending;
+  const dropArea=isMac?space:target;
+  async function importConfig(){
+    try {
+      if(await ipc('import_shared_config')){
+        await apply();
+        setError('');
+        await refresh();
+      }
+    }catch(e){notify(String(e))}
+  }
   useLayoutEffect(()=>{
-    const el=target.current;
+    const el=dropArea.current;
     if(!isTauri()||!el||!enabled)return;
     const sync=()=>{
       const r=el.getBoundingClientRect();
@@ -104,7 +115,7 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
     };
   },[enabled,notify]);
   useLayoutEffect(()=>{
-    const r=target.current?.getBoundingClientRect();
+    const r=dropArea.current?.getBoundingClientRect();
     setOver(!!(enabled&&drop&&r&&drop.x>=r.left&&drop.x<r.right&&drop.y>=r.top&&drop.y<r.bottom));
   },[drop,enabled]);
   function paste(e:ClipboardEvent){
@@ -154,7 +165,7 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
     return <button className={showText?'ws-secondary':'ws-row-icon'} disabled={!!receive} title={label[action]} aria-label={label[action]} onClick={()=>void take(item,action)}><Icon/>{showText&&label[action]}</button>;
   }
   const filtered=snapshot.items.filter(i=>sharedMatches(i,query));
-  return <section className="shared-space" aria-label="共享空间" onPaste={paste}>
+  return <section ref={space} className="shared-space" aria-label="共享空间" onPaste={paste}>
     <div className="shared-head">
       <h2>共享空间</h2>
       <span className={error?'share-offline':''} role="status">
@@ -170,7 +181,7 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
           <span>{job.name}</span>
           {job.error?<><small title={job.error}>{job.error}</small><button className="ws-secondary" onClick={()=>void task(job.id,true)}><RefreshCw/>重试{job.action==='remove'?'移除':''}</button></>:<small>{transferLabel(job.action,progress[job.id])}</small>}
         </div>)}
-        {!filtered.length&&!snapshot.tasks.length&&<div className="shared-empty"><Cloud/><b>{query?'没有匹配的共享内容':!ready&&error?'共享空间暂不可用':loading?'正在获取共享列表':'还没有共享内容'}</b><span>{query?'换个关键词试试':error?'可继续使用本地收集':'在发送区添加内容，或右键本地条目选择「发送到共享空间」'}</span></div>}
+        {!filtered.length&&!snapshot.tasks.length&&<div className="shared-empty"><Cloud/><b>{query?'没有匹配的共享内容':!ready&&error?'共享空间暂不可用':loading?'正在获取共享列表':'还没有共享内容'}</b>{isMac&&!ready&&error?.includes('未配置共享空间')?<><span>选择原设备的 shared-space.local.json，连接后即可拖入文件。</span><button className="ws-primary" onClick={()=>void importConfig()}>导入共享配置</button></>:<span>{query?'换个关键词试试':error?'可继续使用本地收集':'在发送区添加内容，或右键本地条目选择「发送到共享空间」'}</span>}</div>}
         {filtered.map(item=>{
           const first=item.kind==='file'?'save':'preview';
           const title=sharedTitle(item);
@@ -209,7 +220,7 @@ export function SharedSpace({visible,blocked,query,drop,notify}:Props){
         </div>
         </div>
         <button className="share-file-target" onClick={()=>void send(true)} disabled={sending||!ready}>
-          <UploadCloud/><span>{over?'松开发送到所有设备':'拖入文件，或点击选择'}</span><small>单个文件最多 100 MB</small>
+          <UploadCloud/><span>{!ready&&error?'请先连接共享空间':over?'松开发送到所有设备':'拖入文件，或点击选择'}</span><small>单个文件最多 100 MB</small>
         </button>
         {over&&<div className="share-flow"><UploadCloud/>松开发送到所有设备</div>}
       </div>

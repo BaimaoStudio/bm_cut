@@ -92,7 +92,7 @@ fn read_clipboard(board: &NSPasteboard) -> Vec<Input> {
     vec![]
 }
 
-pub fn copy_item(app: &AppHandle, item: &Item) -> Result<(), String> {
+pub fn copy_item(app: &AppHandle, item: &Item) -> Result<isize, String> {
     enum Payload {
         Text(String),
         Image(Vec<u8>),
@@ -139,11 +139,11 @@ pub fn copy_item(app: &AppHandle, item: &Item) -> Result<(), String> {
         if ok {
             board.setString_forType(ns_string!("1"), &NSString::from_str(OWN_COPY));
         }
-        let _ = tx.send(ok);
+        let _ = tx.send(ok.then(|| board.changeCount()));
     })
     .map_err(|e| e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(true) => Ok(()),
+        Ok(Some(sequence)) => Ok(sequence),
         _ => Err("无法写入系统剪贴板".into()),
     }
 }
@@ -179,6 +179,41 @@ pub fn drag_out(
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum Destination {
+    Local,
+    Shared,
+    Blocked,
+}
+
+fn drop_destination(dock: &crate::DockState, x: f64, y: f64) -> Destination {
+    if !dock.shared_view {
+        return Destination::Local;
+    }
+    if dock.expanded && dock.shared_zone.is_some_and(|zone| zone.contains(x, y)) {
+        Destination::Shared
+    } else {
+        Destination::Blocked
+    }
+}
+
+#[test]
+fn shared_drops_never_fall_through_to_local_collection() {
+    let mut dock = crate::DockState {
+        expanded: true,
+        ..Default::default()
+    };
+    assert_eq!(drop_destination(&dock, 50., 50.), Destination::Local);
+    dock.shared_view = true;
+    assert_eq!(drop_destination(&dock, 50., 50.), Destination::Blocked);
+    dock.shared_zone =
+        Some(serde_json::from_str(r#"{"left":20,"top":40,"right":100,"bottom":80}"#).unwrap());
+    assert_eq!(drop_destination(&dock, 50., 50.), Destination::Shared);
+    assert_eq!(drop_destination(&dock, 100., 50.), Destination::Blocked);
+    dock.expanded = false;
+    assert_eq!(drop_destination(&dock, 50., 50.), Destination::Blocked);
+}
+
 fn on_drop(app: &AppHandle, event: &DragDropEvent) {
     let state = app.state::<Arc<AppState>>();
     let mut dock = state.dock.lock().unwrap();
@@ -198,9 +233,7 @@ fn on_drop(app: &AppHandle, event: &DragDropEvent) {
     dock.drop_hover = hover;
     let collection = dock.active_collection.clone();
     let important = dock.drop_important;
-    let shared = dock.expanded
-        && dock.managing
-        && position.is_some_and(|p| dock.shared_zone.is_some_and(|zone| zone.contains(p.x, p.y)));
+    let destination = position.map(|p| drop_destination(&dock, p.x, p.y));
     drop(dock);
     if changed {
         let _ = app.emit_to("main", "drop-hover", hover);
@@ -216,8 +249,14 @@ fn on_drop(app: &AppHandle, event: &DragDropEvent) {
             .collect();
         if inputs.is_empty() {
             let _ = app.emit_to("main", "operation-error", "请拖入可读取的文件");
-        } else if shared {
+        } else if destination == Some(Destination::Shared) {
             crate::shared::accept_drop(app.clone(), inputs);
+        } else if destination == Some(Destination::Blocked) {
+            let _ = app.emit_to(
+                "main",
+                "operation-error",
+                "请先连接共享空间，再拖入共享区域",
+            );
         } else {
             for input in inputs {
                 enqueue_context(
@@ -353,7 +392,9 @@ impl Panel {
         // SAFETY: the Tauri window is alive for this tick on the AppKit thread.
         let panel = unsafe { &*ptr.cast::<NSWindow>() };
         let down = NSEvent::pressedMouseButtons() != 0;
-        let clicked = down && !self.mouse_down;
+        // A press outside can be the start of a Finder drag. Decide on release,
+        // after the cursor has had a chance to reach the receiving window.
+        let released = !down && self.mouse_down;
         self.mouse_down = down;
         let screens = NSScreen::screens(mtm);
         let Some(screen) = screens
@@ -384,14 +425,15 @@ impl Panel {
             || (toggle && shortcut(open_on, frame) == Action::Close)
             || (!explicit
                 && open
-                && clicked
+                && released
                 && !over
                 && edge.is_none()
                 && !flags.hold
                 && !flags.dragging
                 && !flags.drop_hover);
         let managing = flags.managing;
-        let protected = flags.hold
+        let protected = (down && open)
+            || flags.hold
             || flags.editing
             || flags.dragging
             || flags.drop_hover
@@ -424,6 +466,16 @@ impl Panel {
             flags.shortcut_capturing = false;
         }
         drop(flags);
+        if show && (!open || (explicit && !panel.isKeyWindow())) {
+            crate::macos_paste::capture(app);
+        } else if open && !show {
+            *state.target.lock().unwrap() = Default::default();
+            let _ = app.emit_to(
+                "main",
+                "interaction-context",
+                crate::interaction::InteractionContext::default(),
+            );
+        }
         if show {
             let area = if decision == Action::Reveal {
                 screen.visibleFrame()

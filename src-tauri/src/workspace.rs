@@ -393,8 +393,17 @@ pub async fn add_quick_text(
     Ok(item)
 }
 #[tauri::command]
-pub fn set_panel_mode(managing: bool, state: tauri::State<'_, Arc<AppState>>) {
-    state.dock.lock().unwrap().managing = managing;
+pub fn set_panel_mode(
+    managing: bool,
+    shared: Option<bool>,
+    state: tauri::State<'_, Arc<AppState>>,
+) {
+    let mut dock = state.dock.lock().unwrap();
+    dock.managing = managing;
+    dock.shared_view = managing && shared.unwrap_or(false);
+    if !dock.shared_view {
+        dock.shared_zone = None;
+    }
 }
 
 #[cfg(test)]

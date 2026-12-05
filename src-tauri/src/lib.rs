@@ -5,6 +5,8 @@ mod editor_drafts;
 mod interaction;
 #[cfg(any(target_os = "macos", test))]
 mod macos_monitors;
+#[cfg(target_os = "macos")]
+mod macos_paste;
 #[cfg(windows)]
 mod native;
 #[cfg(target_os = "macos")]
@@ -53,6 +55,7 @@ pub struct DockState {
     pub shortcut_capturing: bool,
     pub capture_binding: Binding,
     pub managing: bool,
+    pub shared_view: bool,
     pub shared_zone: Option<shared::DropZone>,
 }
 
@@ -196,6 +199,25 @@ fn set_active_collection(
     flags.drop_important = important.unwrap_or(false);
 }
 #[tauri::command]
+fn paste_access(request: bool) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if request && !macos_paste::trusted() {
+            macos_paste::request_access();
+            native::open(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                false,
+            )?;
+        }
+        return Ok(macos_paste::trusted());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        Ok(true)
+    }
+}
+#[tauri::command]
 fn get_interaction_context(state: tauri::State<'_, Arc<AppState>>) -> InteractionContext {
     state.target.lock().unwrap().context()
 }
@@ -269,7 +291,9 @@ async fn activate_item(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _output = state.output_lock.lock().map_err(|e| e.to_string())?;
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
+        let clipboard_sequence = native::copy_item(&app, &item)?;
+        #[cfg(windows)]
         native::copy_item(&app, &item)?;
         #[cfg(windows)]
         let clipboard_sequence = native_apps::clipboard_sequence();
@@ -277,7 +301,11 @@ async fn activate_item(
         let result = if target.context().can_paste {
             state.dock.lock().unwrap().force_close = true;
             #[cfg(windows)]
-            if let Err(error) = native_apps::paste_back(&target, clipboard_sequence) {
+            let paste = native_apps::paste_back(&target, clipboard_sequence);
+            #[cfg(target_os = "macos")]
+            let paste = macos_paste::paste_back(&target, clipboard_sequence);
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Err(error) = paste {
                 state.dock.lock().unwrap().request_open();
                 *state.target.lock().unwrap() = PasteTarget::default();
                 let _ = app.emit_to("main", "interaction-context", InteractionContext::default());
@@ -686,6 +714,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            shared::import_shared_config,
             shared::shared_list,
             shared::shared_send,
             shared::shared_send_image,
@@ -722,6 +752,7 @@ pub fn run() {
             set_collection,
             set_active_collection,
             get_interaction_context,
+            paste_access,
             get_shortcut,
             set_shortcut,
             set_shortcut_capture,

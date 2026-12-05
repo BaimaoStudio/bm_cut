@@ -1,6 +1,5 @@
 use super::*;
 use crate::{store::Item, AppState};
-use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -23,7 +22,7 @@ pub fn shared_drop_zone(zone: Option<DropZone>, state: tauri::State<'_, Arc<AppS
 
 #[derive(Default)]
 pub struct Shared(
-    OnceLock<Result<Arc<Space>>>,
+    Mutex<Option<Arc<Space>>>,
     Mutex<Option<(String, NamedTempFile)>>,
 );
 #[tauri::command]
@@ -35,47 +34,83 @@ pub fn shared_close_preview(id: String, shared: tauri::State<'_, Shared>) {
     }
 }
 fn space(app: &AppHandle) -> Result<Arc<Space>> {
-    app.state::<Shared>()
-        .0
-        .get_or_init(|| {
-            let root = app.state::<Arc<AppState>>().store.root.clone();
-            #[cfg(debug_assertions)]
-            let config =
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../config/shared-space.local.json");
-            #[cfg(not(debug_assertions))]
-            let config = app
-                .path()
-                .resource_dir()
-                .map_err(|_| "无法定位共享配置")?
-                .join("shared-space.local.json");
-            // Keep device-specific configuration outside the signed app bundle.
-            #[cfg(all(target_os = "macos", not(debug_assertions)))]
-            let config = if root.join("shared-space.local.json").is_file() {
-                root.join("shared-space.local.json")
-            } else {
-                config
-            };
-            let (cloud, identity) = kodo::Kodo::open(&config)?;
-            let fingerprint = format!(
-                "{:x}",
-                Sha256::digest(identity.to_public().to_string().as_bytes())
-            );
-            let dir = root.join("shared").join(&fingerprint[..16]);
-            #[cfg(debug_assertions)]
-            let cloud = {
-                let mut c = cloud;
-                if std::env::var_os("BM_CUT_DATA_DIR").is_some() {
-                    let id = std::env::var("BM_CUT_SHARED_TEST_ID")
-                        .ok()
-                        .and_then(|v| Uuid::parse_str(&v).ok())
-                        .ok_or("隔离调试模式未连接共享空间")?;
-                    c.isolate(id);
-                }
-                c
-            };
-            Ok(Arc::new(Space::open(dir, identity, Box::new(cloud))?))
-        })
-        .clone()
+    let shared = app.state::<Shared>();
+    let mut cached = shared.0.lock().map_err(|_| BUSY)?;
+    if let Some(space) = cached.as_ref() {
+        return Ok(space.clone());
+    }
+    let root = app.state::<Arc<AppState>>().store.root.clone();
+    #[cfg(debug_assertions)]
+    let config =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../config/shared-space.local.json");
+    #[cfg(not(debug_assertions))]
+    let config = app
+        .path()
+        .resource_dir()
+        .map_err(|_| "无法定位共享配置")?
+        .join("shared-space.local.json");
+    // Keep device-specific configuration outside the signed app bundle.
+    #[cfg(target_os = "macos")]
+    let config = if root.join("shared-space.local.json").is_file() {
+        root.join("shared-space.local.json")
+    } else {
+        config
+    };
+    let (cloud, identity) = kodo::Kodo::open(&config)?;
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(identity.to_public().to_string().as_bytes())
+    );
+    let dir = root.join("shared").join(&fingerprint[..16]);
+    #[cfg(debug_assertions)]
+    let cloud = {
+        let mut c = cloud;
+        if std::env::var_os("BM_CUT_DATA_DIR").is_some() {
+            let id = std::env::var("BM_CUT_SHARED_TEST_ID")
+                .ok()
+                .and_then(|v| Uuid::parse_str(&v).ok())
+                .ok_or("隔离调试模式未连接共享空间")?;
+            c.isolate(id);
+        }
+        c
+    };
+    let space = Arc::new(Space::open(dir, identity, Box::new(cloud))?);
+    *cached = Some(space.clone());
+    Ok(space)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn import_shared_config(window: tauri::WebviewWindow, app: AppHandle) -> Result<bool> {
+    if window.label() != "main" {
+        return Err("请从随手台主窗口导入".into());
+    }
+    blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("选择原设备的 shared-space.local.json")
+            .add_filter("共享空间配置", &["json"])
+            .blocking_pick_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|_| "请选择本机配置文件")?;
+        let root = &app.state::<Arc<AppState>>().store.root;
+        let mut temp = NamedTempFile::new_in(root).map_err(io_err)?;
+        let source = File::open(path).map_err(io_err)?;
+        if !source.metadata().map_err(io_err)?.is_file() {
+            return Err("请选择配置文件".into());
+        }
+        if std::io::copy(&mut source.take(65537), &mut temp).map_err(io_err)? > 65536 {
+            return Err("配置文件过大".into());
+        }
+        kodo::Kodo::open(temp.path())?;
+        temp.persist_noclobber(root.join("shared-space.local.json"))
+            .map_err(|_| "无法写入配置，请检查已有的 shared-space.local.json")?;
+        Ok(true)
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {

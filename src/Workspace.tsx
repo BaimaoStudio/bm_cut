@@ -52,7 +52,7 @@ export function Workspace({locateBlocked,overlayOpen,menu,items,query,setQuery,s
   try{const [t,b]=await Promise.all([ipc('list_todos'),ipc('list_bookmarks')]);if(version!==request.current)return;setTodos(t);setBookmarks(b);}catch(e){notify(String(e));}finally{setLoading(false);}
  },[notify]);
  useEffect(()=>{let closed=false;const stops:(()=>void)[]=[];void(async()=>{if(isTauri()){const stopRefresh=await listen('workspace-changed',()=>{void refresh();});if(closed)stopRefresh();else stops.push(stopRefresh);const stop=await listen<string>('bookmark-capture',event=>{setQuery('');setComposer({...blank('web'),url:event.payload,title:websiteTitle(event.payload)});});if(closed)stop();else stops.push(stop);}if(!closed)await refresh();})().catch(e=>notify(String(e)));return()=>{closed=true;stops.forEach(stop=>stop());clearTimeout(feedbackTimer.current);};},[refresh,notify,setQuery]);
- useEffect(()=>{modeChanged(mode);if(isTauri())void ipc('set_panel_mode',{managing:mode!=='quick'}).catch(e=>notify(String(e)));},[mode,modeChanged,notify]);
+ useEffect(()=>{modeChanged(mode);if(isTauri())void ipc('set_panel_mode',{managing:mode!=='quick',shared:mode==='shared'}).catch(e=>notify(String(e)));},[mode,modeChanged,notify]);
  useEffect(()=>{busy(!!composer||newMenu||pending||mode!=='quick');return()=>busy(false);},[composer,newMenu,pending,mode,busy]);
  useEffect(() => {
   const handler = (event: KeyboardEvent) => {
