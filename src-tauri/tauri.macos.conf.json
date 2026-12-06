@@ -3,6 +3,7 @@
     "windows": [
       {
         "label": "main",
+        "acceptFirstMouse": true,
         "title": "随手台",
         "width": 1200,
         "height": 420,

@@ -79,6 +79,7 @@ fn desktop_cli() -> Option<PathBuf> {
 fn codex_cli() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     for path in [
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
         "/Applications/Codex.app/Contents/Resources/codex",
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
