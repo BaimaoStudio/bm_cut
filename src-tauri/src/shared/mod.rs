@@ -1,6 +1,8 @@
 mod commands;
+mod folder;
 mod kodo;
 pub use commands::*;
+use folder::Member;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,7 @@ use uuid::Uuid;
 
 const PREFIX: &str = "bm-cut/shared/v1/";
 const MAX_FILE: u64 = 100 * 1024 * 1024;
-const MAX_META: u64 = 128 * 1024;
+const MAX_META: u64 = 4 * 1024 * 1024;
 const TOO_BIG: &str = "单个文件不能超过 100 MB";
 const INVALID: &str = "共享内容校验失败，请刷新后重试";
 const BUSY: &str = "共享空间正在忙，请稍后重试";
@@ -33,6 +35,7 @@ trait Cloud: Send + Sync {
     fn delete(&self, part: &str, id: &str) -> Result<()>;
 }
 fn valid_id(id: &str) -> bool {
+    let id = id.strip_prefix("folder-").unwrap_or(id);
     Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
 }
 fn io_err(_: std::io::Error) -> String {
@@ -59,14 +62,21 @@ pub struct SharedEntry {
     size: u64,
     sent_at: i64,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<Member>,
 }
 impl SharedEntry {
     fn valid(&self, id: &str) -> bool {
         self.id == id
             && valid_id(id)
-            && matches!(self.kind.as_str(), "text" | "image" | "file")
-            && self.size <= MAX_FILE
-            && self.sha256.len() == 64
+            && (if id.starts_with("folder-") {
+                self.kind == "folder" && self.valid_folder()
+            } else {
+                matches!(self.kind.as_str(), "text" | "image" | "file")
+                    && self.members.is_empty()
+                    && self.size <= MAX_FILE
+                    && self.sha256.len() == 64
+            })
             && self.name == store::safe_name(&self.name)
             && self.title.as_ref().is_none_or(|s| s.len() <= 1024)
             && self.summary.len() <= 1024
@@ -244,7 +254,7 @@ impl Space {
         }
         if failed.is_none() {
             for id in cached.difference(&seen) {
-                tx.execute("DELETE FROM entries WHERE id=?1", [id])
+                tx.execute("DELETE FROM entries WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND action='remove')", [id])
                     .map_err(db_err)?;
             }
             tx.execute(
@@ -270,8 +280,9 @@ impl Space {
             size: 0,
             sent_at: store::now(),
             sha256: String::new(),
+            members: vec![],
         };
-        let mut source: Box<dyn Read> = match input {
+        let source: Box<dyn Read> = match input {
             Input::Text(text, _) | Input::Bookmark(text) | Input::Url(text, _) => {
                 if text.trim().is_empty() {
                     return Err("请输入要发送的文字".into());
@@ -283,8 +294,11 @@ impl Space {
                 Box::new(Cursor::new(text.into_bytes()))
             }
             Input::File(path, _) => {
+                if path.is_dir() {
+                    return self.prepare_folder(&path, meta);
+                }
                 if !path.is_file() {
-                    return Err("请选择有效文件，暂不支持文件夹".into());
+                    return Err("请选择有效文件或文件夹".into());
                 }
                 let f = File::open(&path).map_err(io_err)?;
                 check_size(f.metadata().map_err(io_err)?.len())?;
@@ -314,6 +328,15 @@ impl Space {
                 Box::new(Cursor::new(bytes.into_inner()))
             }
         };
+        let (tmp, size, hash) = self.encrypt_data(source)?;
+        meta.size = size;
+        meta.sha256 = hash;
+        tmp.persist(self.path("data", &meta.id))
+            .map_err(|e| io_err(e.error))?;
+        self.queue(meta)
+    }
+    fn encrypt_data(&self, mut source: impl Read) -> Result<(NamedTempFile, u64, String)> {
+        let mut size = 0;
         let tmp = NamedTempFile::new_in(&self.dir).map_err(io_err)?;
         let recipient = self.identity.to_public();
         let enc =
@@ -327,24 +350,35 @@ impl Space {
             if n == 0 {
                 break;
             }
-            meta.size += n as u64;
-            check_size(meta.size)?;
+            size += n as u64;
+            check_size(size)?;
             hash.update(&buf[..n]);
             out.write_all(&buf[..n]).map_err(io_err)?;
         }
         out.finish().map_err(io_err)?;
-        meta.sha256 = format!("{:x}", hash.finalize());
+        Ok((tmp, size, format!("{:x}", hash.finalize())))
+    }
+    fn queue(&self, meta: SharedEntry) -> Result<String> {
+        let result = self.write_task(&meta);
+        if result.is_err() {
+            self.clean(&meta.id)
+        }
+        result.map(|_| meta.id)
+    }
+    fn write_task(&self, meta: &SharedEntry) -> Result<()> {
+        let recipient = self.identity.to_public();
         if !meta.valid(&meta.id) {
             return Err(INVALID.into());
         }
         let encrypted = age::encrypt(&recipient, &serde_json::to_vec(&meta).map_err(|_| INVALID)?)
             .map_err(|_| "无法加密共享信息")?;
+        if encrypted.len() as u64 > MAX_META {
+            return Err("文件夹目录信息过大，请分批发送".into());
+        }
         let mut record = NamedTempFile::new_in(&self.dir).map_err(io_err)?;
         record.write_all(&encrypted).map_err(io_err)?;
         let id = &meta.id;
-        tmp.persist(self.path("data", id))
-            .map_err(|e| io_err(e.error))?;
-        let result = record
+        record
             .persist(self.path("entries", id))
             .map_err(|e| io_err(e.error))
             .and_then(|_| {
@@ -355,14 +389,12 @@ impl Space {
                     )
                     .map_err(db_err)?;
                 Ok(())
-            });
-        if let Err(e) = result {
-            self.clean(id);
-            return Err(e);
-        }
-        Ok(meta.id)
+            })
     }
     fn clean(&self, id: &str) {
+        if id.starts_with("folder-") {
+            let _ = fs::remove_dir_all(self.path("parts", id));
+        }
         for part in ["entries", "data"] {
             let _ = fs::remove_file(self.path(part, id));
         }
@@ -409,8 +441,12 @@ impl Space {
             if action == "send" {
                 let file = self.path("entries", id);
                 let mut meta = self.read_meta(id, File::open(&file).map_err(io_err)?)?;
-                self.cloud
-                    .put("data", id, &self.path("data", id), progress)?;
+                if meta.kind == "folder" {
+                    self.upload_folder(&meta, progress)?;
+                } else {
+                    self.cloud
+                        .put("data", id, &self.path("data", id), progress)?;
+                }
                 let _guard = self.catalog.lock().map_err(|_| BUSY)?;
                 self.cloud.put("entries", id, &file, Arc::new(|_| {}))?;
                 meta.sent_at = store::now();
@@ -423,14 +459,28 @@ impl Space {
                 self.clean(id);
             } else {
                 let _guard = self.catalog.lock().map_err(|_| BUSY)?;
+                let folder = if id.starts_with("folder-") {
+                    Some(self.entry(id)?)
+                } else {
+                    None
+                };
                 self.cloud.delete("entries", id)?;
-                self.db()?
-                    .execute("DELETE FROM entries WHERE id=?1", [id])
+                if let Some(meta) = folder {
+                    for (i, m) in meta.members.iter().enumerate() {
+                        if m.sha256.is_some() {
+                            self.cloud.delete("data", &meta.part_id(i))?;
+                        }
+                    }
+                } else {
+                    self.cloud.delete("data", id)?;
+                }
+                let mut db = self.db()?;
+                let tx = db.transaction().map_err(db_err)?;
+                tx.execute("DELETE FROM entries WHERE id=?1", [id])
                     .map_err(db_err)?;
-                self.cloud.delete("data", id)?;
-                self.db()?
-                    .execute("DELETE FROM tasks WHERE id=?1", [id])
+                tx.execute("DELETE FROM tasks WHERE id=?1", [id])
                     .map_err(db_err)?;
+                tx.commit().map_err(db_err)?;
             }
             Ok(())
         })();

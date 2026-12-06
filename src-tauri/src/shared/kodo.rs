@@ -195,6 +195,26 @@ fn retry_read(send: impl Fn() -> reqwest::Result<Response>) -> Result<Response> 
     }
     send().map_err(net_error)
 }
+pub(super) fn verify_existing(mut local: impl Read, mut remote: impl Read) -> Result<()> {
+    let mut buf = vec![0; 65536];
+    let mut other = vec![0; 65536];
+    loop {
+        let n = local.read(&mut buf).map_err(super::io_err)?;
+        if n == 0 {
+            return if matches!(remote.read(&mut other[..1]), Ok(0)) {
+                Ok(())
+            } else {
+                Err(super::INVALID.into())
+            };
+        }
+        remote
+            .read_exact(&mut other[..n])
+            .map_err(|_| super::INVALID)?;
+        if buf[..n] != other[..n] {
+            return Err(super::INVALID.into());
+        }
+    }
+}
 fn success(response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
@@ -307,14 +327,22 @@ impl Cloud for Kodo {
                 "file",
                 multipart::Part::reader_with_length(data, total).file_name("object.bin"),
             );
-        let response = success(
-            self.client
-                .post(&self.upload)
-                .timeout(Duration::from_secs(900))
-                .multipart(form)
-                .send()
-                .map_err(net_error)?,
-        )?;
+        let response = self
+            .client
+            .post(&self.upload)
+            .timeout(Duration::from_secs(900))
+            .multipart(form)
+            .send()
+            .map_err(net_error)?;
+        // Insert-only uploads may have succeeded before a lost response or a
+        // later part failed. Never treat a duplicate key alone as success.
+        if response.status().as_u16() == 614 {
+            return verify_existing(
+                File::open(path).map_err(super::io_err)?,
+                self.get(part, id)?,
+            );
+        }
+        let response = success(response)?;
         let receipt: serde_json::Value =
             serde_json::from_reader(response.take(8192)).map_err(|_| "未收到上传回执")?;
         if receipt["key"].as_str() != Some(key.as_str()) {

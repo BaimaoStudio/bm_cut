@@ -37,10 +37,12 @@ impl Cloud for Memory {
         if part == "entries" && self.fail_post.load(Ordering::Relaxed) {
             return Err("failed".into());
         }
-        self.objects
-            .lock()
-            .unwrap()
-            .insert((part.into(), id.into()), fs::read(path).unwrap());
+        let mut objects = self.objects.lock().unwrap();
+        let key = (part.into(), id.into());
+        if let Some(previous) = objects.get(&key) {
+            return kodo::verify_existing(File::open(path).unwrap(), previous.as_slice());
+        }
+        objects.insert(key, fs::read(path).unwrap());
         progress(1.0);
         Ok(())
     }
@@ -256,4 +258,196 @@ fn live_test(large: bool) -> Result<()> {
         return Err("测试清理未完成".into());
     }
     Ok(())
+}
+
+#[test]
+fn folder_roundtrip_and_retry() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("项目");
+    for sub in ["设计/空目录", "资料"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    for (name, value) in [
+        ("设计/说明.txt", "设计稿"),
+        ("资料/说明.txt", "原文"),
+        ("空文件", ""),
+        (".DS_Store", "ignore"),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let key = age::pq::Identity::generate();
+    let cloud = Memory::default();
+    let open =
+        |name: &str| Space::open(dir.path().join(name), key.clone(), Box::new(cloud.clone()));
+    let a = open("a")?;
+    let b = open("b")?;
+    let id = a.prepare(Input::File(root.clone(), String::new()), None)?;
+    fs::write(root.join("设计/说明.txt"), "后续修改").unwrap();
+    cloud.fail_post.store(true, Ordering::Relaxed);
+    assert!(a.execute(&id, nop()).is_err());
+    b.refresh()?;
+    assert!(b.snapshot()?.items.is_empty());
+    drop(a);
+    let a = open("a")?;
+    cloud.fail_post.store(false, Ordering::Relaxed);
+    a.retry(&id)?;
+    a.execute(&id, nop())?;
+    b.refresh()?;
+    assert_eq!(b.snapshot()?.items.len(), 1);
+    let meta = b.entry(&id)?;
+    assert_eq!(meta.kind, "folder");
+    assert_eq!(meta.members.len(), 6);
+    assert_eq!(meta.size, 15);
+    for blob in cloud.objects.lock().unwrap().values() {
+        assert!(!String::from_utf8_lossy(blob).contains("说明.txt"));
+    }
+    let saved = b.save_folder(&meta, None, &b.dir, |_| {})?;
+    assert!(saved.join("设计/空目录").is_dir());
+    assert_eq!(
+        fs::read_to_string(saved.join("设计/说明.txt")).unwrap(),
+        "设计稿"
+    );
+    assert_eq!(
+        fs::read_to_string(saved.join("资料/说明.txt")).unwrap(),
+        "原文"
+    );
+    assert_eq!(fs::metadata(saved.join("空文件")).unwrap().len(), 0);
+    assert!(b.save_folder(&meta, None, &b.dir, |_| {}).is_err());
+    let index = |path: &str| meta.members.iter().position(|m| m.path == path).unwrap();
+    let sub = b.save_folder(&meta, Some(index("设计")), &b.dir, |_| {})?;
+    assert!(sub.join("空目录").is_dir());
+    let file = meta.member_file(index("资料/说明.txt"))?;
+    assert_eq!(
+        fs::read_to_string(b.download(&file, &b.dir, |_| {})?.path()).unwrap(),
+        "原文"
+    );
+    let mut invalid = meta.clone();
+    for bad in [
+        "../escape",
+        "/outside",
+        "C:/test",
+        "..\\evil",
+        "NUL",
+        "a/../b",
+        "./file",
+        "no-parent/test",
+    ] {
+        invalid.members[0].path = bad.into();
+        assert!(!invalid.valid(&id), "{bad}");
+    }
+    cloud
+        .objects
+        .lock()
+        .unwrap()
+        .get_mut(&("data".into(), file.id))
+        .unwrap()
+        .pop();
+    assert!(b.save_folder(&meta, None, &a.dir, |_| {}).is_err());
+    assert!(!a.dir.join("项目").exists());
+    b.schedule_remove(&id)?;
+    b.execute(&id, nop())?;
+    a.refresh()?;
+    assert!(a.snapshot()?.items.is_empty());
+    assert!(cloud.objects.lock().unwrap().is_empty());
+    assert!(saved.is_dir());
+    Ok(())
+}
+
+#[test]
+fn empty_folder_and_invalid_children() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Space::open(
+        dir.path().join("client"),
+        age::pq::Identity::generate(),
+        Box::new(Memory::default()),
+    )?;
+    let root = dir.path().join("empty");
+    fs::create_dir(&root).unwrap();
+    let prepare = || a.prepare(Input::File(root.clone(), String::new()), None);
+    let id = prepare()?;
+    a.execute(&id, nop())?;
+    assert!(a
+        .save_folder(&a.entry(&id)?, None, &a.dir, |_| {})?
+        .is_dir());
+    let big = root.join("large");
+    File::create(&big).unwrap().set_len(MAX_FILE + 1).unwrap();
+    assert!(prepare().unwrap_err().contains(TOO_BIG));
+    fs::remove_file(big).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path(), root.join("cycle")).unwrap();
+        assert!(prepare().is_err());
+    }
+    assert!(a.snapshot()?.tasks.is_empty());
+    Ok(())
+}
+
+#[test]
+fn retries_require_identical_ciphertext() {
+    let data = vec![7u8; 70000];
+    assert!(kodo::verify_existing(&data[..], &data[..]).is_ok());
+    assert!(kodo::verify_existing(&data[..], &data[..69999]).is_err());
+    assert!(kodo::verify_existing(&data[..69999], &data[..]).is_err());
+    let mut changed = data.clone();
+    changed[68000] = 0;
+    assert!(kodo::verify_existing(&data[..], &changed[..]).is_err());
+}
+
+#[test]
+#[ignore = "uses private Kodo configuration, random test prefix only"]
+fn live_folder_roundtrip() -> Result<()> {
+    let config = std::env::var_os("BM_CUT_SHARED_TEST_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/shared-space.local.json")
+        });
+    let dir = tempfile::tempdir().unwrap();
+    let run = Uuid::new_v4();
+    let make = || -> Result<_> {
+        let (mut cloud, key) = kodo::Kodo::open(&config)?;
+        cloud.isolate(run);
+        Ok((cloud, key))
+    };
+    let (cloud, key) = make()?;
+    let a = Space::open(dir.path().join("sender"), key, Box::new(cloud))?;
+    let (cloud, key) = make()?;
+    let b = Space::open(dir.path().join("receiver"), key, Box::new(cloud))?;
+    let (check, _) = make()?;
+    let root = dir.path().join("示例目录");
+    fs::create_dir_all(root.join("子目录/空目录")).unwrap();
+    fs::write(root.join("示例.txt"), b"root").unwrap();
+    fs::write(root.join("子目录/示例.txt"), b"nested").unwrap();
+    let id = a.prepare(Input::File(root, String::new()), None)?;
+    let index = a.read_meta(&id, File::open(a.path("entries", &id)).unwrap())?;
+    let result = (|| -> Result<()> {
+        a.execute(&id, nop()).map_err(|e| format!("publish: {e}"))?;
+        b.refresh().map_err(|e| format!("sync: {e}"))?;
+        let meta = b.entry(&id)?;
+        let saved = b
+            .save_folder(&meta, None, &b.dir, |_| {})
+            .map_err(|e| format!("download: {e}"))?;
+        if !saved.join("子目录/空目录").is_dir()
+            || fs::read(saved.join("示例.txt")).map_err(io_err)? != b"root"
+            || fs::read(saved.join("子目录/示例.txt")).map_err(io_err)? != b"nested"
+        {
+            return Err("下载目录结构或内容不一致".into());
+        }
+        b.schedule_remove(&id)?;
+        b.execute(&id, nop())?;
+        a.refresh()?;
+        if !a.snapshot()?.items.is_empty() {
+            return Err("移除未同步".into());
+        }
+        Ok(())
+    })();
+    let mut clean = check.delete("entries", &id).is_ok();
+    for (i, m) in index.members.iter().enumerate() {
+        if m.sha256.is_some() {
+            clean &= check.delete("data", &index.part_id(i)).is_ok();
+        }
+    }
+    if !clean || !check.list()?.is_empty() {
+        return Err(format!("测试清理未完成 {run}/{id}"));
+    }
+    result
 }

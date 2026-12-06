@@ -244,7 +244,7 @@ fn on_drop(app: &AppHandle, event: &DragDropEvent) {
     if let Some(paths) = paths {
         let inputs: Vec<_> = paths
             .iter()
-            .filter(|p| p.is_file())
+            .filter(|p| destination == Some(Destination::Shared) || p.is_file())
             .map(|p| Input::File(p.clone(), "拖入文件".into()))
             .collect();
         if inputs.is_empty() {

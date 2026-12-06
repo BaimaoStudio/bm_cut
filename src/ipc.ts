@@ -9,7 +9,7 @@ interface Commands {
  import_shared_config:{args:undefined;result:boolean};
  shared_list:{args:{refresh:boolean};result:SharedSnapshot};
  shared_send:{args:{source:SharedSource};result:number};
- shared_receive:{args:{id:string;action:SharedAction};result:string|null};
+ shared_receive:{args:{id:string;action:SharedAction;member?:number};result:string|null};
  shared_close_preview:{args:{id:string};result:void};
  shared_remove:{args:{id:string};result:void};
  shared_retry:{args:{id:string};result:void};

@@ -275,10 +275,45 @@ pub enum Action {
     Collect,
 }
 #[tauri::command]
-pub async fn shared_receive(id: String, action: Action, app: AppHandle) -> Result<Option<String>> {
+pub async fn shared_receive(
+    id: String,
+    action: Action,
+    member: Option<usize>,
+    app: AppHandle,
+) -> Result<Option<String>> {
     blocking(move || {
         let space = space(&app)?;
         let meta = space.entry(&id)?;
+        let meta = if meta.kind == "folder" {
+            if member.is_some_and(|i| meta.members.get(i).is_some_and(|m| m.sha256.is_some())) {
+                meta.member_file(member.unwrap())?
+            } else {
+                if action != Action::Save || member.is_some_and(|i| i >= meta.members.len()) {
+                    return Err(INVALID.into());
+                }
+                let Some(choice) = app
+                    .dialog()
+                    .file()
+                    .set_title("选择文件夹的保存位置")
+                    .blocking_pick_folder()
+                else {
+                    return Ok(None);
+                };
+                let parent = choice.into_path().map_err(|_| "请选择本机保存位置")?;
+                space.save_folder(&meta, member, &parent, |progress| {
+                    let _ = app.emit_to(
+                        "main",
+                        "shared-progress",
+                        serde_json::json!({"id":id,"progress":progress}),
+                    );
+                })?;
+                return Ok(Some("文件夹已保存到本机".into()));
+            }
+        } else if member.is_some() {
+            return Err(INVALID.into());
+        } else {
+            meta
+        };
         let state = app.state::<Arc<AppState>>();
         let save = if action == Action::Save {
             let choice = app

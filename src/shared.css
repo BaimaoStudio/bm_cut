@@ -85,3 +85,13 @@
   .share-actions .ws-secondary { font-size: 0; gap: 0; }
   .share-actions .ws-row-icon { width: 24px; }
 }
+.share-icon.folder { background: #fff0cf; color: #af751e; border: var(--rim); }
+.share-icon.folder svg { width: 22px; height: 22px; fill: #ffdb8a; }
+.share-chevron { flex: none; width: 15px; height: 15px; color: var(--muted); margin-right: -8px; }
+.share-main[aria-expanded=true] .share-chevron { transform: rotate(90deg); }
+.share-child { min-height: 52px; }
+.share-child .share-icon { width: 32px; height: 32px; }
+.share-actions.share-compact { display: flex; }
+.share-actions.share-compact .ws-secondary { white-space: nowrap; }
+.share-send-bar > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.share-chevron.empty { visibility: hidden; }
